@@ -135,18 +135,21 @@ constexpr int COUNT=sizeof(spots)/sizeof(spots[0]);
 static int blips[COUNT];
 
 static bool layout(){
-    return touchButton(2,"PINTU",.85f,.45f,.12f,.09f);
+    // Atas-tengah, di kanan tombol MENU: jauh dari klakson dan kontrol setir.
+    return touchButton(2,"PINTU",.69f,.07f,.12f,.09f);
 }
 D4_TOUCH(layout)
 
 static void refresh(){
     for(int i=0;i<COUNT;++i){
-        if(blips[i] && call<DOES_BLIP_EXIST>(blips[i]))continue;
-        const Spot &p=spots[i];
-        blips[i]=int(call<ADD_BLIP_FOR_COORD>(bits(p.x),bits(p.y),bits(p.z)));
-        if(!blips[i])continue;
-        call<SET_BLIP_SPRITE>(blips[i],p.sprite);
-        call<SET_BLIP_AS_SHORT_RANGE>(blips[i],1);
+        if(!blips[i] || !call<DOES_BLIP_EXIST>(blips[i])){
+            const Spot &s=spots[i];
+            blips[i]=int(call<ADD_BLIP_FOR_COORD>(bits(s.x),bits(s.y),bits(s.z)));
+            if(!blips[i])continue;
+            call<SET_BLIP_SPRITE>(blips[i],s.sprite);
+            call<SET_BLIP_AS_SHORT_RANGE>(blips[i],1);
+        }
+        call<SET_BLIP_DISPLAY>(blips[i],2);
     }
 }
 // ---- Tahap 2: masuk/keluar apartemen dan garasi (jalan kaki) ----
@@ -215,7 +218,7 @@ constexpr int DOORS=sizeof(doors)/sizeof(doors[0]);
 enum State{OUTSIDE,FADING,LOADING,INSIDE};
 static State state=OUTSIDE;
 static int current=-1;
-static bool entering=true,mpLoaded=false;
+static bool entering=true;
 static uint32_t since=0;
 
 static bool near(int who,const P &p,float r){
@@ -231,27 +234,15 @@ static void place(int who,const P &p){
     call<SET_ENTITY_COORDS>(who,bits(p.x),bits(p.y),bits(p.z),0,0,0,1);
     if(p.h!=0.f)call<SET_ENTITY_HEADING>(who,bits(p.h));
 }
-static void note(const char *text){ if(api->log)api->log(text); }
-static void loadOnlineMap(){
-    if(mpLoaded)return;
-    note("SPA2: mulai ON_ENTER_MP");
-    call<SET_INSTANCE_PRIORITY_MODE>(1);
-    call<ON_ENTER_MP>();
-    mpLoaded=true;
-    note("SPA2: ON_ENTER_MP selesai");
-}
-static void unloadOnlineMap(){
-    if(!mpLoaded)return;
-    note("SPA2: mulai ON_ENTER_SP");
-    call<ON_ENTER_SP>();
-    call<SET_INSTANCE_PRIORITY_MODE>(0);
-    mpLoaded=false;
-    note("SPA2: ON_ENTER_SP selesai");
+static void logLine(const char *text){ if(api && api->log)api->log(text); }
+static void notify(const char *text){
+    call<BEGIN_TEXT_COMMAND_THEFEED_POST>(reinterpret_cast<uint64_t>("STRING"));
+    call<ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME>(reinterpret_cast<uint64_t>(text));
+    call<END_TEXT_COMMAND_THEFEED_POST_TICKER>(0,1);
 }
 static void finish(int who,State next){
     call<FREEZE_ENTITY_POSITION>(who,0);
     call<DO_SCREEN_FADE_IN>(500);
-    if(next==OUTSIDE)unloadOnlineMap();
     state=next;
 }
 static void doorTick(uint32_t now,bool pressed){
@@ -274,6 +265,7 @@ static void doorTick(uint32_t now,bool pressed){
             marker(doors[d].door);
             if(pressed && onFoot && near(who,doors[d].door,1.5f)){
                 current=d;entering=true;state=FADING;since=now;
+                if(doors[d].ipl)call<REQUEST_IPL>(reinterpret_cast<uint64_t>(doors[d].ipl));
                 call<DO_SCREEN_FADE_OUT>(500);
                 break;
             }
@@ -281,7 +273,7 @@ static void doorTick(uint32_t now,bool pressed){
     }else if(state==INSIDE){
         const Door &d=doors[current];
         // Keluar dari interior lewat cara lain (misi, respawn): reset.
-        if(!near(who,d.in,120.f)){unloadOnlineMap();state=OUTSIDE;current=-1;return;}
+        if(!near(who,d.in,120.f)){state=OUTSIDE;current=-1;return;}
         marker(d.out);
         if(pressed && near(who,d.out,1.5f)){
             entering=false;state=FADING;since=now;
@@ -290,9 +282,11 @@ static void doorTick(uint32_t now,bool pressed){
     }else if(state==FADING){
         if(now-since<700)return;
         const Door &d=doors[current];
-        if(entering){
-            loadOnlineMap();
-            if(d.ipl)call<REQUEST_IPL>(reinterpret_cast<uint64_t>(d.ipl));
+        // Peta online TIDAK dimuat. Kalau interiornya tidak ada, jangan teleport.
+        if(entering && !call<GET_INTERIOR_AT_COORDS>(bits(d.in.x),bits(d.in.y),bits(d.in.z))){
+            logLine("SPA2: interior tidak ada, batal masuk");
+            notify("SPA2: interior ini belum tersedia");
+            finish(who,OUTSIDE);current=-1;return;
         }
         call<FREEZE_ENTITY_POSITION>(who,1);
         place(who,entering?d.in:d.back);
@@ -313,7 +307,7 @@ static void doorTick(uint32_t now,bool pressed){
         if(ok){finish(who,entering?INSIDE:OUTSIDE);return;}
         if(now-since>8000){
             // Gagal memuat: kembalikan ke luar, jangan biarkan jatuh.
-            if(entering){entering=false;place(who,d.back);since=now;}
+            if(entering){logLine("SPA2: interior gagal dimuat, kembali ke luar");entering=false;place(who,d.back);since=now;}
             else finish(who,OUTSIDE);
         }
     }
@@ -329,9 +323,10 @@ static void tick(uint32_t uptimeMs){
         if(e.id!=2)continue;
         if(e.action==TouchDown)held=true;
         if(e.action==TouchCancel)held=false;
-        if(e.action==TouchUp && held){held=false;pressed=true;}
+        if(e.action!=TouchUp || !held)continue;
+        held=false;pressed=true;
     }
     if(first || uptimeMs-last>=3000){ first=false; last=uptimeMs; refresh(); }
     doorTick(uptimeMs,pressed);
 }
-D4_PLUGIN_V2(init,tick,0,ADD_BLIP_FOR_COORD,SET_BLIP_SPRITE,SET_BLIP_AS_SHORT_RANGE,DOES_BLIP_EXIST,PLAYER_PED_ID,IS_ENTITY_DEAD,IS_PED_IN_ANY_VEHICLE,IS_ENTITY_AT_COORD,DRAW_MARKER,REQUEST_COLLISION_AT_COORD,SET_ENTITY_COORDS,SET_ENTITY_HEADING,SET_INSTANCE_PRIORITY_MODE,ON_ENTER_MP,ON_ENTER_SP,REQUEST_IPL,FREEZE_ENTITY_POSITION,HAS_COLLISION_LOADED_AROUND_ENTITY,GET_INTERIOR_AT_COORDS,PIN_INTERIOR_IN_MEMORY,IS_INTERIOR_READY,DO_SCREEN_FADE_OUT,DO_SCREEN_FADE_IN)
+D4_PLUGIN_V2(init,tick,0,ADD_BLIP_FOR_COORD,SET_BLIP_SPRITE,SET_BLIP_AS_SHORT_RANGE,DOES_BLIP_EXIST,REMOVE_BLIP,SET_BLIP_DISPLAY,PLAYER_PED_ID,IS_ENTITY_DEAD,IS_PED_IN_ANY_VEHICLE,IS_ENTITY_AT_COORD,DRAW_MARKER,REQUEST_COLLISION_AT_COORD,SET_ENTITY_COORDS,SET_ENTITY_HEADING,BEGIN_TEXT_COMMAND_THEFEED_POST,ADD_TEXT_COMPONENT_SUBSTRING_PLAYER_NAME,END_TEXT_COMMAND_THEFEED_POST_TICKER,REQUEST_IPL,FREEZE_ENTITY_POSITION,HAS_COLLISION_LOADED_AROUND_ENTITY,GET_INTERIOR_AT_COORDS,PIN_INTERIOR_IN_MEMORY,IS_INTERIOR_READY,DO_SCREEN_FADE_OUT,DO_SCREEN_FADE_IN)
