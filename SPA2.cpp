@@ -133,23 +133,20 @@ static const Spot spots[]={
 };
 constexpr int COUNT=sizeof(spots)/sizeof(spots[0]);
 static int blips[COUNT];
-static bool shown=true;
 
 static bool layout(){
-    return touchButton(1,"IKON",.02f,.30f,.10f,.07f) && touchButton(2,"PINTU",.85f,.45f,.12f,.09f);
+    return touchButton(2,"PINTU",.85f,.45f,.12f,.09f);
 }
 D4_TOUCH(layout)
 
 static void refresh(){
     for(int i=0;i<COUNT;++i){
-        if(!blips[i] || !call<DOES_BLIP_EXIST>(blips[i])){
-            const Spot &s=spots[i];
-            blips[i]=int(call<ADD_BLIP_FOR_COORD>(bits(s.x),bits(s.y),bits(s.z)));
-            if(!blips[i])continue;
-            call<SET_BLIP_SPRITE>(blips[i],s.sprite);
-            call<SET_BLIP_AS_SHORT_RANGE>(blips[i],1);
-        }
-        call<SET_BLIP_DISPLAY>(blips[i],shown?2:0);
+        if(blips[i] && call<DOES_BLIP_EXIST>(blips[i]))continue;
+        const Spot &p=spots[i];
+        blips[i]=int(call<ADD_BLIP_FOR_COORD>(bits(p.x),bits(p.y),bits(p.z)));
+        if(!blips[i])continue;
+        call<SET_BLIP_SPRITE>(blips[i],p.sprite);
+        call<SET_BLIP_AS_SHORT_RANGE>(blips[i],1);
     }
 }
 // ---- Tahap 2: masuk/keluar apartemen dan garasi (jalan kaki) ----
@@ -234,16 +231,27 @@ static void place(int who,const P &p){
     call<SET_ENTITY_COORDS>(who,bits(p.x),bits(p.y),bits(p.z),0,0,0,1);
     if(p.h!=0.f)call<SET_ENTITY_HEADING>(who,bits(p.h));
 }
+static void note(const char *text){ if(api->log)api->log(text); }
 static void loadOnlineMap(){
     if(mpLoaded)return;
+    note("SPA2: mulai ON_ENTER_MP");
     call<SET_INSTANCE_PRIORITY_MODE>(1);
-    call<EXECUTE_CONTENT_CHANGESET_GROUP_FOR_ALL>(0xbcc89179u);
     call<ON_ENTER_MP>();
     mpLoaded=true;
+    note("SPA2: ON_ENTER_MP selesai");
+}
+static void unloadOnlineMap(){
+    if(!mpLoaded)return;
+    note("SPA2: mulai ON_ENTER_SP");
+    call<ON_ENTER_SP>();
+    call<SET_INSTANCE_PRIORITY_MODE>(0);
+    mpLoaded=false;
+    note("SPA2: ON_ENTER_SP selesai");
 }
 static void finish(int who,State next){
     call<FREEZE_ENTITY_POSITION>(who,0);
     call<DO_SCREEN_FADE_IN>(500);
+    if(next==OUTSIDE)unloadOnlineMap();
     state=next;
 }
 static void doorTick(uint32_t now,bool pressed){
@@ -273,7 +281,7 @@ static void doorTick(uint32_t now,bool pressed){
     }else if(state==INSIDE){
         const Door &d=doors[current];
         // Keluar dari interior lewat cara lain (misi, respawn): reset.
-        if(!near(who,d.in,120.f)){state=OUTSIDE;current=-1;return;}
+        if(!near(who,d.in,120.f)){unloadOnlineMap();state=OUTSIDE;current=-1;return;}
         marker(d.out);
         if(pressed && near(who,d.out,1.5f)){
             entering=false;state=FADING;since=now;
@@ -313,19 +321,17 @@ static void doorTick(uint32_t now,bool pressed){
 static bool init(){ return engine==1611 || engine==1730; }
 static void tick(uint32_t uptimeMs){
     static uint32_t last=0;
-    static bool first=true,held[3]={};
+    static bool first=true,held=false;
     bool pressed=false;
     TouchEvent e{};
     for(int i=0;i<64 && pollTouch(e);++i){
-        if(e.action==TouchCancelAll){held[1]=held[2]=false;continue;}
-        if(e.id!=1 && e.id!=2)continue;
-        if(e.action==TouchDown)held[e.id]=true;
-        if(e.action==TouchCancel)held[e.id]=false;
-        if(e.action!=TouchUp || !held[e.id])continue;
-        held[e.id]=false;
-        if(e.id==1){shown=!shown;first=true;}else pressed=true;
+        if(e.action==TouchCancelAll){held=false;continue;}
+        if(e.id!=2)continue;
+        if(e.action==TouchDown)held=true;
+        if(e.action==TouchCancel)held=false;
+        if(e.action==TouchUp && held){held=false;pressed=true;}
     }
     if(first || uptimeMs-last>=3000){ first=false; last=uptimeMs; refresh(); }
     doorTick(uptimeMs,pressed);
 }
-D4_PLUGIN_V2(init,tick,0,ADD_BLIP_FOR_COORD,SET_BLIP_SPRITE,SET_BLIP_AS_SHORT_RANGE,DOES_BLIP_EXIST,REMOVE_BLIP,PLAYER_PED_ID,IS_ENTITY_DEAD,IS_PED_IN_ANY_VEHICLE,IS_ENTITY_AT_COORD,DRAW_MARKER,REQUEST_COLLISION_AT_COORD,SET_ENTITY_COORDS,SET_ENTITY_HEADING,SET_INSTANCE_PRIORITY_MODE,EXECUTE_CONTENT_CHANGESET_GROUP_FOR_ALL,ON_ENTER_MP,REQUEST_IPL,FREEZE_ENTITY_POSITION,HAS_COLLISION_LOADED_AROUND_ENTITY,GET_INTERIOR_AT_COORDS,PIN_INTERIOR_IN_MEMORY,IS_INTERIOR_READY,DO_SCREEN_FADE_OUT,DO_SCREEN_FADE_IN)
+D4_PLUGIN_V2(init,tick,0,ADD_BLIP_FOR_COORD,SET_BLIP_SPRITE,SET_BLIP_AS_SHORT_RANGE,DOES_BLIP_EXIST,PLAYER_PED_ID,IS_ENTITY_DEAD,IS_PED_IN_ANY_VEHICLE,IS_ENTITY_AT_COORD,DRAW_MARKER,REQUEST_COLLISION_AT_COORD,SET_ENTITY_COORDS,SET_ENTITY_HEADING,SET_INSTANCE_PRIORITY_MODE,ON_ENTER_MP,ON_ENTER_SP,REQUEST_IPL,FREEZE_ENTITY_POSITION,HAS_COLLISION_LOADED_AROUND_ENTITY,GET_INTERIOR_AT_COORDS,PIN_INTERIOR_IN_MEMORY,IS_INTERIOR_READY,DO_SCREEN_FADE_OUT,DO_SCREEN_FADE_IN)
