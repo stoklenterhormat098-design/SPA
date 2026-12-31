@@ -1,0 +1,28 @@
+name: Build SPA2
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27d
+      - name: Build
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          for f in port.py d4.hpp d4_plugin_v2.h d4_touch.hpp hashes.h ENGINE_SUPPORT.tsv SPA2.cpp; do
+            [ -f "$f" ] || { echo "File belum ada di repo: $f"; ls; exit 1; }
+          done
+          python port.py SPA2.cpp --ndk "$NDK" --require-both -o SPA2.so
+          sha256sum SPA2.so > SPA2.so.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SPA2-so
+          path: SPA2.so*
